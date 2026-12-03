@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { Kafka, Partitioners } from 'kafkajs';
 export const kafka = new Kafka({
     clientId: 'nexuspay-engine',

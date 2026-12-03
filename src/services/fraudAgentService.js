@@ -4,14 +4,16 @@ import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import pool from '../config/db.js';
 
-let _currentAnalysisContext = null;
+// The context travels with each agent run, so overlapping analyses cannot mix up users.
+const contextOf = (config) => config?.configurable?.fraudContext;
 
 /**
  * Tool: Freeze a user's accounts due to suspected fraud.
  * Inserts an ACCOUNT_FROZEN notification so the system can block further transfers.
  */
 const freezeAccountTool = tool(
-    async ({ userId, reason }) => {
+    async ({ userId, reason }, config) => {
+        const context = contextOf(config);
         await pool.query(
             `UPDATE users SET account_frozen = true, frozen_at = NOW(), frozen_reason = $2 WHERE id = $1`,
             [userId, reason]
@@ -20,7 +22,7 @@ const freezeAccountTool = tool(
         await pool.query(
             `INSERT INTO fraud_events (user_id, transaction_id, risk_level, action_taken, agent_reasoning, context_snapshot)
              VALUES ($1, $2, 'CRITICAL', 'ACCOUNT_FROZEN', $3, $4)`,
-            [userId, _currentAnalysisContext?.currentTx?.txId || null, reason, JSON.stringify(_currentAnalysisContext || {})]
+            [userId, context?.currentTx?.txId || null, reason, JSON.stringify(context || {})]
         );
 
         await pool.query(
@@ -52,11 +54,12 @@ const freezeAccountTool = tool(
  * Used for high-risk situations that need immediate user awareness.
  */
 const sendFraudAlertTool = tool(
-    async ({ userId, alertMessage }) => {
+    async ({ userId, alertMessage }, config) => {
+        const context = contextOf(config);
         await pool.query(
             `INSERT INTO fraud_events (user_id, transaction_id, risk_level, action_taken, agent_reasoning, context_snapshot)
              VALUES ($1, $2, 'HIGH', 'ALERT_SENT', $3, $4)`,
-            [userId, _currentAnalysisContext?.currentTx?.txId || null, alertMessage, JSON.stringify(_currentAnalysisContext || {})]
+            [userId, context?.currentTx?.txId || null, alertMessage, JSON.stringify(context || {})]
         );
         
         await pool.query(
@@ -83,11 +86,12 @@ const sendFraudAlertTool = tool(
  * Used for medium-risk situations that are suspicious but not definitively fraud.
  */
 const flagForReviewTool = tool(
-    async ({ userId, analysis }) => {
+    async ({ userId, analysis }, config) => {
+        const context = contextOf(config);
         await pool.query(
             `INSERT INTO fraud_events (user_id, transaction_id, risk_level, action_taken, agent_reasoning, context_snapshot)
              VALUES ($1, $2, 'MEDIUM', 'FLAGGED_FOR_REVIEW', $3, $4)`,
-            [userId, _currentAnalysisContext?.currentTx?.txId || null, analysis, JSON.stringify(_currentAnalysisContext || {})]
+            [userId, context?.currentTx?.txId || null, analysis, JSON.stringify(context || {})]
         );
 
         await pool.query(
@@ -205,7 +209,6 @@ export const analyzeTransaction = async (senderId, amount, txId, senderHandle, r
 
     try {
         const ctx = await gatherFraudContext(senderId, amount, txId);
-        _currentAnalysisContext = ctx;
 
         console.log(`[FRAUD AGENT] 📡 Analyzing TxID: ${txId} | ₹${parseFloat(amount).toLocaleString('en-IN')} | ${senderHandle} → ${receiverHandle}`);
 
@@ -267,9 +270,10 @@ Analyze the data above. Determine the risk level:
 
 Analyze now and take action.`;
 
-        const result = await fraudAgent.invoke({
-            messages: [{ role: 'user', content: agentPrompt }],
-        });
+        const result = await fraudAgent.invoke(
+            { messages: [{ role: 'user', content: agentPrompt }] },
+            { configurable: { fraudContext: ctx } }
+        );
 
         const agentMessages = result.messages;
         const finalMessage = agentMessages[agentMessages.length - 1];

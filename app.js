@@ -18,6 +18,9 @@ await createTopic();
 
 
 const app = express();
+// Number of trusted proxies in front of the API, so req.ip is the real client.
+// Leave at 0 when exposed directly, otherwise clients could spoof X-Forwarded-For.
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS) || 0);
 import cors from 'cors';
 app.use(cors());
 const PORT = process.env.PORT || 3000;

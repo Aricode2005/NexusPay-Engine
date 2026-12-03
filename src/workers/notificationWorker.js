@@ -1,8 +1,10 @@
 import { consumer } from '../config/kafka.js';
 import pool from '../config/db.js';
-import { analyzeTransaction } from '../services/fraudAgentService.js';
+import { analyzeTransaction, initializeFraudAgent } from '../services/fraudAgentService.js';
 
 const runNotificationWorker = async () => {
+    await initializeFraudAgent();
+    await consumer.connect();
     await consumer.subscribe({ topic: 'transfer-notifications', fromBeginning: true });
     
     await consumer.run({

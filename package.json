@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon app.js",
     "start": "node app.js",
+    "worker": "node src/workers/notificationWorker.js",
     "test:concurrency": "jest --config tests/concurrency/jest.config.cjs --forceExit --runInBand --verbose",
     "test:double-spend": "jest --config tests/concurrency/jest.config.cjs tests/concurrency/double-spend.test.cjs --forceExit --verbose",
     "test:deadlock": "jest --config tests/concurrency/jest.config.cjs tests/concurrency/deadlock.test.cjs --forceExit --verbose",

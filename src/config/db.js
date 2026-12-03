@@ -11,6 +11,11 @@ const pool = new Pool({
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
+    // Per API process: (processes x max) must stay below PostgreSQL's max_connections.
+    max: Number(process.env.DB_POOL_MAX) || 20,
+    // Fail fast instead of queueing forever when the pool is exhausted.
+    connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 5000,
+    idleTimeoutMillis: Number(process.env.DB_IDLE_TIMEOUT_MS) || 30000,
 });
 
 pool.connect((err, client, release) => {

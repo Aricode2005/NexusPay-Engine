@@ -6,7 +6,12 @@ import redisClient from '../config/redis.js';
 // Bypass rate limiting during load tests
 const noopLimiter = (req, res, next) => next();
 
-const createLimiter = (prefix, maxRequests) => {
+const byIp = (req) => req.ip || req.headers['x-forwarded-for'] || 'unknown';
+
+// Requires authenticateToken to run first
+const byUser = (req) => req.user.id;
+
+const createLimiter = (prefix, maxRequests, keyGenerator) => {
     if (process.env.RATE_LIMIT_DISABLED === 'true') {
         console.log(`[RATE LIMITER] Disabled for prefix: ${prefix}`);
         return noopLimiter;
@@ -17,9 +22,7 @@ const createLimiter = (prefix, maxRequests) => {
         standardHeaders: true,
         legacyHeaders: false,
         validate: { xForwardedForHeader: false },
-        keyGenerator: (req) => {
-           return req.ip || req.headers['x-forwarded-for'] || 'unknown';
-        },
+        keyGenerator,
         store: new RedisStore({
             sendCommand: (...args) => redisClient.sendCommand(args),
             prefix: prefix,
@@ -27,5 +30,5 @@ const createLimiter = (prefix, maxRequests) => {
     });
 };
 
-export const loginLimiter = createLimiter('rl:login:', 5);
-export const transferLimiter = createLimiter('rl:transfer:', 20);
+export const loginLimiter = createLimiter('rl:login:', 5, byIp);
+export const transferLimiter = createLimiter('rl:transfer:', 20, byUser);

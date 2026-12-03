@@ -7,20 +7,20 @@ import bcrypt from 'bcryptjs';
  * Synchronous notification handler — does the same work as the Kafka consumer
  * but inline, so the user waits for it. Used when NOTIFY_MODE=sync for benchmarking.
  */
-const sendNotificationSync = async (client, eventPayload) => {
+const sendNotificationSync = async (db, eventPayload) => {
     const { sender, receiver, amount, txId } = eventPayload;
 
-    const senderRes = await client.query('SELECT id FROM users WHERE email = $1', [sender.email]);
-    const receiverRes = await client.query('SELECT id FROM users WHERE email = $1', [receiver.email]);
+    const senderRes = await db.query('SELECT id FROM users WHERE email = $1', [sender.email]);
+    const receiverRes = await db.query('SELECT id FROM users WHERE email = $1', [receiver.email]);
 
     if (senderRes.rows.length > 0) {
-        await client.query(
+        await db.query(
             `INSERT INTO notifications (user_id, type, title, message) VALUES ($1, $2, $3, $4)`,
             [senderRes.rows[0].id, 'DEBIT', 'Money Sent', `You successfully sent ₹${amount} to ${receiver.handle}. TxID: ${txId}`]
         );
     }
     if (receiverRes.rows.length > 0) {
-        await client.query(
+        await db.query(
             `INSERT INTO notifications (user_id, type, title, message) VALUES ($1, $2, $3, $4)`,
             [receiverRes.rows[0].id, 'CREDIT', 'Money Received', `You received ₹${amount} from ${sender.handle}. TxID: ${txId}`]
         );
@@ -125,8 +125,19 @@ export const createTransferIntent = async (req, res) => {
 
 
 export const executeTransfer = async (req, res) => {
-    const client = await pool.connect();
-    
+    let client;
+    try {
+        client = await pool.connect();
+    } catch (error) {
+        // Pool exhausted or database unreachable: nothing has started, so a retry is safe
+        console.error('Execute Error: no database connection:', error.message);
+        res.set('Retry-After', '1');
+        return res.status(503).json({ error: 'Service is busy. Please try again.' });
+    }
+
+    let completedTxn;
+    let kafkaPayload;
+
     try {
         const { order_id, mpin } = req.body;
         const senderUserId = req.user.id;
@@ -204,7 +215,8 @@ export const executeTransfer = async (req, res) => {
         const senderUserEmailRes = await client.query('SELECT email FROM users WHERE id = $1', [transaction.sender_id]);
         const receiverUserEmailRes = await client.query('SELECT email FROM users WHERE id = $1', [transaction.receiver_id]);
         
-        const kafkaPayload = {
+        completedTxn = finalTxn.rows[0];
+        kafkaPayload = {
             txId: transaction.id,
             amount: transaction.amount,
             sender: { email: senderUserEmailRes.rows[0]?.email, handle: transaction.sender_handle },
@@ -212,43 +224,77 @@ export const executeTransfer = async (req, res) => {
             timestamp: new Date().toISOString()
         };
 
+    } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('Execute Error:', error.message);
+        return res.status(500).json({ error: 'Internal server error during transaction.' });
+    } finally {
+        client.release();
+    }
+
+    // The connection is already back in the pool, so a slow broker cannot hold it.
+    // The money has moved: a notification failure must not be reported as a failed transfer.
+    try {
         // --- NOTIFY_MODE flag: sync vs kafka (default) ---
         if (process.env.NOTIFY_MODE === 'sync') {
             // Synchronous: write notifications inside the request (user waits)
-            await sendNotificationSync(client, kafkaPayload);
+            await sendNotificationSync(pool, kafkaPayload);
         } else {
             // Async (default): publish to Kafka, consumer handles it in background
             await publishTransferEvent(kafkaPayload);
         }
-
-        res.status(200).json({
-            message: 'Transfer successful via MPIN authorization.',
-            transaction: finalTxn.rows[0]
-        });
-
     } catch (error) {
-        await client.query('ROLLBACK');
-        console.error('Execute Error:', error.message);
-        res.status(500).json({ error: 'Internal server error during transaction.' });
-    } finally {
-        client.release();
+        console.error('Notification Error:', error.message);
     }
+
+    res.status(200).json({
+        message: 'Transfer successful via MPIN authorization.',
+        transaction: completedTxn
+    });
 };
 
+
+const HISTORY_DEFAULT_LIMIT = 50;
+const HISTORY_MAX_LIMIT = 100;
+const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const getTransactionHistory = async (req, res) => {
     try {
         const userId = req.user.id; 
 
+        const { cursor } = req.query;
+
+        if (cursor !== undefined && !UUID_PATTERN.test(cursor)) {
+            return res.status(400).json({ error: 'Invalid cursor.' });
+        }
+        const requested = Number.parseInt(req.query.limit, 10);
+        const limit = requested > 0 ? Math.min(requested, HISTORY_MAX_LIMIT) : HISTORY_DEFAULT_LIMIT;
+
+        // One index-ordered scan per side instead of an OR, so cost depends on the page size
+        // and not on how many transactions the user has. UNION removes self-transfer duplicates.
+        const afterCursor = cursor
+            ? `AND (timestamp, id) < (
+                   (SELECT timestamp FROM transactions
+                    WHERE id = $3 AND (sender_id = $1 OR receiver_id = $1)), $3::uuid)`
+            : '';
+        const side = (column) => `
+            (SELECT * FROM transactions
+             WHERE ${column} = $1 ${afterCursor}
+             ORDER BY timestamp DESC, id DESC
+             LIMIT $2)`;
         const query = `
-            SELECT * FROM transactions 
-            WHERE sender_id = $1 OR receiver_id = $1 
-            ORDER BY timestamp DESC; 
-        `;
+            SELECT * FROM (${side('sender_id')} UNION ${side('receiver_id')}) AS page
+            ORDER BY timestamp DESC, id DESC
+            LIMIT $2`;
 
-        const { rows } = await pool.query(query, [userId]);
+        // Fetch one extra row to know whether another page exists
+        const params = [userId, limit + 1];
+        if (cursor) params.push(cursor);
+        const { rows } = await pool.query(query, params);
+        const page = rows.slice(0, limit);
+        const nextCursor = rows.length > limit ? page[page.length - 1].id : null;
 
-        const formattedHistory = rows.map(txn => {
+        const formattedHistory = page.map(txn => {
             let transactionType = '';
 
             if (txn.sender_id === userId && txn.receiver_id === userId) {
@@ -268,7 +314,8 @@ export const getTransactionHistory = async (req, res) => {
         res.status(200).json({
             success: true,
             count: formattedHistory.length,
-            data: formattedHistory
+            data: formattedHistory,
+            nextCursor
         });
 
     } catch (error) {
