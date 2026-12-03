@@ -138,4 +138,16 @@ ALTER TABLE IF EXISTS public.users ADD COLUMN IF NOT EXISTS account_frozen boole
 ALTER TABLE IF EXISTS public.users ADD COLUMN IF NOT EXISTS frozen_at timestamp;
 ALTER TABLE IF EXISTS public.users ADD COLUMN IF NOT EXISTS frozen_reason text;
 
+ALTER TABLE IF EXISTS public.transactions ADD COLUMN IF NOT EXISTS idempotency_key varchar(255);
+CREATE UNIQUE INDEX IF NOT EXISTS transactions_idempotency_key_key
+    ON public.transactions (idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_transactions_sender_time
+    ON public.transactions (sender_id, "timestamp" DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_receiver_time
+    ON public.transactions (receiver_id, "timestamp" DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_time
+    ON public.notifications (user_id, created_at DESC);
+
 END;

@@ -262,7 +262,11 @@
     "/transactions/history": {
       "get": {
         "summary": "Phase 3: View Transaction History",
-        "description": "Returns an immutable audit log of all credits and debits for the authenticated user.",
+        "description": "Returns an immutable audit log of credits and debits for the authenticated user, newest first. Pass nextCursor from the response as cursor to get the next page.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "maximum": 100 } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string", "format": "uuid" } }
+        ],
         "tags": [
           "3. Transactions"
         ],

@@ -4,7 +4,7 @@ import pool from '../config/db.js';
 export const getUserNotifications = async (req, res) => {
     try {
         if (!req.user || !req.user.id) {
-            return res.status(401).json({ error: 'Unauthorized access. User ID missing.' });
+            return res.status(401).json({ error: 'Unauthorized access. User ID missing.', code: 'SESSION_INVALID' });
         }
 
         const userId = req.user.id;

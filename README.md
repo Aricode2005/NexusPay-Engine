@@ -154,3 +154,16 @@ git clone https://github.com/YOUR_USERNAME/nexuspay-engine.git
 cd nexuspay-engine
 npm install
 ```
+
+### 2. Scaling Configuration
+| Variable | Default | Purpose |
+|---|---|---|
+| `DB_POOL_MAX` | `20` | Connections per API process. Keep processes × this below PostgreSQL's `max_connections`. |
+| `DB_CONNECT_TIMEOUT_MS` | `5000` | How long a request waits for a free connection before failing. |
+| `DB_IDLE_TIMEOUT_MS` | `30000` | When an idle connection is closed. |
+| `REDIS_URL` | `redis://localhost:6379` | Shared Redis for rate limits. |
+| `TRUST_PROXY_HOPS` | `0` | Number of trusted proxies in front of the API. Set to `1` behind one load balancer. |
+
+The frontend reads its API address from `VITE_API_URL` at build time.
+
+For an existing database, run the files in `database/migrations/` in order. Start the Kafka consumer separately with `npm run worker`.
